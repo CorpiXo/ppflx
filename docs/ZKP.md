@@ -296,7 +296,7 @@ $FL_GNARK_BINARY serve --role verifier --keys-dir "$FL_ZKP_KEYS_DIR" --port 9001
 $FL_GNARK_BINARY elgamal-keygen keys/he_elgamal/secret_key.json keys/he_elgamal/public_key.json
 ```
 
-ppflx-bench's `compare.py` starts both roles automatically from `FL_GNARK_BINARY`. `python -m ppflx.keys generate he_elgamal` wraps `elgamal-keygen` and needs `FL_GNARK_BINARY`.
+ppflx-bench's `compare.py` starts both roles automatically from `FL_GNARK_BINARY`. `python -m ppflx.keys generate he_elgamal [--secret PATH] [--public PATH]` wraps `elgamal-keygen` and needs `FL_GNARK_BINARY`; without the flags the keys go to `keys/he_elgamal/` under the current directory.
 
 ### 8.2 Endpoints
 

@@ -58,3 +58,57 @@ def test_elgamal_generate_keeps_existing_keys_when_the_binary_is_missing(monkeyp
     with pytest.raises(FileNotFoundError, match=he_elgamal.BINARY_ENV):
         he_elgamal.generate(str(secret), str(public), overwrite=True)
     assert secret.read_text() == "old secret" and public.read_text() == "old public"
+
+
+def _stub_keygen(tmp_path: Path) -> Path:
+    """A stand-in for the proof service: `elgamal-keygen <secret> <public>` writes both files."""
+    stub = tmp_path / "gnark_service"
+    pk = "ab" * 32
+    stub.write_text(
+        "#!/bin/sh\n"
+        '[ "$1" = elgamal-keygen ] || exit 2\n'
+        f"printf '{{\"sk\": \"12345\", \"pk\": \"{pk}\"}}' > \"$2\"\n"
+        f"printf '{{\"pk\": \"{pk}\"}}' > \"$3\"\n"
+    )
+    stub.chmod(0o755)
+    return stub
+
+
+def test_cli_elgamal_writes_to_the_secret_and_public_paths_given(monkeypatch, tmp_path):
+    from ppflx.keys.cli import main
+
+    monkeypatch.setenv(he_elgamal.BINARY_ENV, str(_stub_keygen(tmp_path)))
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    secret, public = tmp_path / "out" / "client.json", tmp_path / "out" / "server.json"
+
+    main(["generate", "he_elgamal", "--secret", str(secret), "--public", str(public)])
+
+    assert he_elgamal.load_client(str(secret))["sk"] == "12345"
+    assert he_elgamal.load_server(str(public)) == "ab" * 32
+    assert list(cwd.iterdir()) == []  # nothing, the shared secret included, lands in the cwd
+
+
+def test_cli_elgamal_defaults_are_its_own_paths_not_he_tenseal_ones(monkeypatch, tmp_path):
+    from ppflx.keys.cli import main
+
+    monkeypatch.setenv(he_elgamal.BINARY_ENV, str(_stub_keygen(tmp_path)))
+    monkeypatch.chdir(tmp_path)
+
+    main(["generate", "he_elgamal"])
+
+    assert (tmp_path / "keys" / "he_elgamal" / "secret_key.json").is_file()
+    assert (tmp_path / "keys" / "he_elgamal" / "public_key.json").is_file()
+    assert not (tmp_path / "keys" / "he_tenseal").exists()
+
+
+def test_cli_elgamal_refuses_one_path_for_both_keys(monkeypatch, tmp_path):
+    from ppflx.keys.cli import main
+
+    monkeypatch.setenv(he_elgamal.BINARY_ENV, str(_stub_keygen(tmp_path)))
+    same = tmp_path / "k.json"
+    with pytest.raises(SystemExit) as exc:
+        main(["generate", "he_elgamal", "--secret", str(same), "--public", str(same)])
+    assert exc.value.code == 1
+    assert not same.exists()
