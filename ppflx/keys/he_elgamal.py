@@ -10,7 +10,7 @@ single implementation.
 
 Usage::
 
-    python -m ppflx.keys generate he_elgamal
+    python -m ppflx.keys generate he_elgamal [--secret SECRET] [--public PUBLIC]
 """
 
 from __future__ import annotations
@@ -44,6 +44,10 @@ def generate(
     public_path: str = "keys/he_elgamal/public_key.json",
     overwrite: bool = False,
 ) -> None:
+    # The binary writes the public key after the secret one: one path for both would leave
+    # no secret key, so refuse before anything is touched.
+    if os.path.realpath(secret_path) == os.path.realpath(public_path):
+        raise ValueError(f"secret and public key paths are the same file: {secret_path}")
     # Resolve the binary first, so a missing one never costs the existing keys.
     binary = gnark_binary()
     if not binary.exists():

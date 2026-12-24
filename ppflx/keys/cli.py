@@ -7,7 +7,7 @@ Usage::
     python -m ppflx.keys generate dp         [--output OUTPUT] [--epsilon E] [--delta D] ...
     python -m ppflx.keys generate zkp        [--output OUTPUT] [--bit_length N] [--overwrite]
     python -m ppflx.keys generate he_concrete_tfhe [--bit_width N] [--num_clients N] ...
-    python -m ppflx.keys generate he_elgamal [--overwrite]
+    python -m ppflx.keys generate he_elgamal [--secret SECRET] [--public PUBLIC] [--overwrite]
     python -m ppflx.keys list
     python -m ppflx.keys prebuilt            # list Concrete TFHE prebuilt bundles
 """
@@ -16,6 +16,15 @@ from __future__ import annotations
 
 import argparse
 import sys
+
+_SECRET_DEFAULTS = {
+    "he_tenseal": "keys/he_tenseal/secret_context.bin",
+    "he_elgamal": "keys/he_elgamal/secret_key.json",
+}
+_PUBLIC_DEFAULTS = {
+    "he_tenseal": "keys/he_tenseal/public_context.bin",
+    "he_elgamal": "keys/he_elgamal/public_key.json",
+}
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -37,16 +46,18 @@ def _parser() -> argparse.ArgumentParser:
         "mode", choices=["he_tenseal", "dp", "zkp", "he_concrete_tfhe", "he_elgamal"]
     )
 
-    # he_tenseal
+    # he_tenseal / he_elgamal — each mode has its own default paths
     gen.add_argument(
         "--secret",
-        default="keys/he_tenseal/secret_context.bin",
-        help="[he_tenseal] Client secret key path (default: keys/he_tenseal/secret_context.bin)",
+        default=None,
+        help="[he_tenseal, he_elgamal] Client secret key path (default: "
+        f"{_SECRET_DEFAULTS['he_tenseal']} or {_SECRET_DEFAULTS['he_elgamal']})",
     )
     gen.add_argument(
         "--public",
-        default="keys/he_tenseal/public_context.bin",
-        help="[he_tenseal] Server public key path (default: keys/he_tenseal/public_context.bin)",
+        default=None,
+        help="[he_tenseal, he_elgamal] Server public key path (default: "
+        f"{_PUBLIC_DEFAULTS['he_tenseal']} or {_PUBLIC_DEFAULTS['he_elgamal']})",
     )
 
     # dp / zkp / concrete — shared output flag
@@ -157,7 +168,9 @@ def main(argv: list[str] | None = None) -> None:
             from ppflx.keys.he_tenseal import generate
 
             generate(
-                secret_path=args.secret, public_path=args.public, overwrite=overwrite
+                secret_path=args.secret or _SECRET_DEFAULTS[mode],
+                public_path=args.public or _PUBLIC_DEFAULTS[mode],
+                overwrite=overwrite,
             )
 
         elif mode == "dp":
@@ -194,9 +207,13 @@ def main(argv: list[str] | None = None) -> None:
         elif mode == "he_elgamal":
             from ppflx.keys.he_elgamal import generate
 
-            generate(overwrite=overwrite)
+            generate(
+                secret_path=args.secret or _SECRET_DEFAULTS[mode],
+                public_path=args.public or _PUBLIC_DEFAULTS[mode],
+                overwrite=overwrite,
+            )
 
-    except (FileExistsError, FileNotFoundError, RuntimeError) as exc:
+    except (FileExistsError, FileNotFoundError, RuntimeError, ValueError) as exc:
         print(f"\n[ERROR] {exc}", file=sys.stderr)
         sys.exit(1)
     except Exception as exc:
