@@ -51,6 +51,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 from ppflx.core import elgamal_gnark as eg
+from ppflx.core.client_weight import aggregation_weight, check_weight_policy, round_cap, weight_rejection
 from ppflx.core.update_bound import FIT_CONFIG_KEY, bound_from_fit_config, max_update_norm, split_bound
 from ppflx.privacy.base import PrivacyMode
 from ppflx.privacy.registry import register_mode
@@ -92,6 +93,9 @@ def parse_bounded_proofs(proofs, keys, key=_layer_chunk) -> Tuple[Optional[str],
 
 @register_mode("he_elgamal_zkp")
 class HeElGamalZKPMode(PrivacyMode):
+    # Every client's weight is capped so that no admitted set reaches this limit.
+    _circuit_weight_limit = eg.WEIGHT_LIMIT
+
     """Exponential ElGamal on BabyJubJub with ciphertext-bound Groth16 update proofs."""
 
     @property
@@ -113,6 +117,7 @@ class HeElGamalZKPMode(PrivacyMode):
             raise RuntimeError("he_elgamal_zkp transports real ciphertexts; simulation mode is not supported")
         from ppflx.keys.he_elgamal import load_server
 
+        check_weight_policy()
         self._max_update_norm = max_update_norm(config)
         return {
             "pk": load_server(config.he_elgamal_public_path),
@@ -262,11 +267,14 @@ class HeElGamalZKPMode(PrivacyMode):
         from ppflx.privacy.zkp import admission_quorum, anchor_data, round_report
 
         admitted, rejected = [], {}
+        cap = round_cap(len(results), self._circuit_weight_limit)
         try:
             for client_proxy, fit_res in results:
                 arrays = parameters_to_ndarrays(fit_res.parameters)
-                with _timer(benchmark, "proof_verification"):
-                    reason, proofs = self._check_client(arrays, fit_res.metrics or {}, server_round, schema, chunks, server_context)
+                reason, proofs = weight_rejection(fit_res.num_examples, cap), []
+                if not reason:
+                    with _timer(benchmark, "proof_verification"):
+                        reason, proofs = self._check_client(arrays, fit_res.metrics or {}, server_round, schema, chunks, server_context)
                 if reason:
                     rejected[str(client_proxy.cid)] = reason
                     print(f"[HE-ElGamal] Round {server_round}: client {client_proxy.cid} REJECTED — {reason}")
@@ -284,14 +292,16 @@ class HeElGamalZKPMode(PrivacyMode):
                 )
                 return None, {"elgamal_admitted": len(admitted), "elgamal_rejected": len(rejected)}
 
-            weights = [int(fit_res.num_examples) for _, fit_res, _, _ in admitted]
+            weights = [aggregation_weight(fit_res.num_examples) for _, fit_res, _, _ in admitted]
             check_aggregate_weight(weights)
             with _timer(benchmark, "server_aggregate"):
                 layers = [
                     np.frombuffer(eg.aggregate([arrays[1 + li].tobytes() for _, _, arrays, _ in admitted], weights), dtype=np.uint8)
                     for li in range(len(schema))
                 ]
-        except eg.ElGamalServiceError as exc:
+        except (eg.ElGamalServiceError, eg.ElGamalRejected) as exc:
+            # ElGamalRejected reaches here only from /elgamal/aggregate, whose inputs
+            # the server has already checked; verify_chunk turns a refused proof into False.
             print(f"[HE-ElGamal] Round {server_round}: ABORTED — proof service failure, not a client fault: {exc}")
             self.last_round_report = round_report(server_round, "infrastructure_abort", [], rejected, str(exc))
             return None, {"elgamal_round_aborted": 1}

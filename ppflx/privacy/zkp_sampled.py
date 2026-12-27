@@ -27,6 +27,7 @@ from ppflx.privacy.base import _plain_params
 from ppflx.privacy.commit_challenge import CommitChallengeMixin, parse_proof_list
 from ppflx.privacy.registry import register_mode
 from ppflx.privacy.zkp import (
+    upload_mismatch,
     ZKPMode,
     cast_like,
     clip_update_in_place,
@@ -94,8 +95,9 @@ class ZKPSampledMode(CommitChallengeMixin, ZKPMode):
         from flwr.common import parameters_to_ndarrays
 
         params = parameters_to_ndarrays(fit_res.parameters)
-        if len(params) != len(schema) or any(tuple(p.shape) != shape for p, (_, shape) in zip(params, schema)):
-            return "commitment does not match the server's model schema", None
+        reason = upload_mismatch(params, self._global, schema)
+        if reason:
+            return reason.replace("update", "commitment", 1), None
         # The update against the global model the client downloaded this round.
         delta = quantized_update(params, self._global)
         return None, {"params": params, "flat": np.concatenate([d.reshape(-1) for d in delta])}

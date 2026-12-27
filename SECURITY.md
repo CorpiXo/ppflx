@@ -32,8 +32,14 @@ reports that a claimed property fails are.
   protection and is not for production.
 - The Groth16 trusted setup is single-party. The setup randomness is not
   recoverable from the published files, but nothing proves it was destroyed.
-- An update within the norm bound can still be malicious: the bound limits a
-  client's per-round influence, not the direction of its update.
+- An update within the norm bound can still be malicious: the bound limits how
+  far each client's update moves, not its direction.
+- Aggregation weights are not proved. FedAvg weights each client by the
+  `num_examples` it reports; the server rejects anything but an integer in
+  `[1, cap]` (`FL_MAX_CLIENT_EXAMPLES`, and in the ElGamal modes an equal share
+  of the circuit's 2^14 weight limit), but within that a client can claim a
+  larger share of the round than its data justifies. `FL_CLIENT_WEIGHTS=equal`
+  weights every admitted client alike.
 - `zkp_sampled` is a benchmark configuration over plaintext updates.
 - The DP modes (`dp` and the `_dp` composites) add noise during training but give
   no end-to-end (epsilon, delta) guarantee: they clip each batch's mean gradient

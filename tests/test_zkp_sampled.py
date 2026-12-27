@@ -160,3 +160,20 @@ def test_selection_follows_the_issued_seed():
 def test_simulation_mode_is_refused():
     with pytest.raises(RuntimeError, match="simulation"):
         ZKPSampledMode().setup_server_context(NS(sim_mode=True, zkp_backend="gnark"))
+
+
+def test_commitment_with_another_dtype_or_a_bad_weight_is_rejected():
+    from ppflx.core.zkp_gnark import quantize
+
+    server = _server()
+    as_ints = [quantize(g) for g in server._global]  # quantized alike, so a proof could cover its Δq
+    commits = [
+        (NS(cid="ints"), _fit(as_ints)),
+        (NS(cid="zero"), _fit(list(server._global), n=0)),
+        (NS(cid="ok"), _fit(list(server._global))),
+    ]
+    _, out = server.aggregate_fit_override(1, commits, [], None, CONFIG)
+
+    assert out == {"round_outcome": "committed", "committed": 1, "rejected": 2}
+    rejected = server.last_round_report["rejected"]
+    assert "int64" in rejected["ints"] and "num_examples" in rejected["zero"]
