@@ -17,7 +17,8 @@ Failure handling:
   client — proof generation failure raises; an update is never uploaded
            without proofs.
   server — each client is admitted or rejected against the server's own model
-           schema and proof policy (coverage, shapes, scale, bound). Rejection
+           schema, dtypes and proof policy (coverage, shapes, scale, bound), and
+           its reported num_examples (ppflx/core/client_weight.py). Rejection
            never raises. A proof-service failure aborts the round. With fewer
            admitted clients than the quorum, the global model is unchanged and
            nothing is committed or anchored.
@@ -32,6 +33,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from ppflx.core.client_weight import aggregation_weight, check_weight_policy, round_cap, weight_rejection
 from ppflx.privacy.base import PrivacyMode, _plain_params
 from ppflx.privacy.registry import register_mode
 
@@ -118,6 +120,23 @@ def state_arrays(model) -> List[np.ndarray]:
 def cast_like(arrays, like) -> List[np.ndarray]:
     """Arrays in the dtypes clients hold after loading them into the model."""
     return [np.asarray(a).astype(ref.dtype) for a, ref in zip(arrays, like)]
+
+
+def upload_mismatch(params, global_arrays, schema) -> Optional[str]:
+    """Why an upload is not an update of the server's model, or None.
+
+    Quantization scales float tensors but takes integer tensors as they are, so a
+    float layer uploaded as integers would be proved on a small Δq while FedAvg
+    averages the raw integers: each tensor must keep the server's dtype.
+    """
+    if len(params) != len(schema) or any(tuple(np.shape(p)) != shape for p, (_, shape) in zip(params, schema)):
+        return "update does not match the server's model schema"
+    for p, g, (name, _) in zip(params, global_arrays, schema):
+        if np.asarray(p).dtype != np.asarray(g).dtype:
+            return f"layer '{name}' is {np.asarray(p).dtype}, the server's model is {np.asarray(g).dtype}"
+        if np.asarray(p).dtype.kind in "fc" and not np.all(np.isfinite(p)):
+            return f"layer '{name}' holds non-finite values"
+    return None
 
 
 def quantized_update(params, global_arrays) -> List[np.ndarray]:
@@ -221,7 +240,11 @@ class ZKPMode(PrivacyMode):
         # integrity, and clipping DP-noised updates would distort DP training.
         self._enforce_update_bound = enforce_update_bound
 
+    # The ElGamal modes set this to the circuit's aggregate weight limit.
+    _circuit_weight_limit: Optional[int] = None
+
     def setup_server_context(self, config) -> None:
+        check_weight_policy()
         if resolve_backend(config) == "gnark" and self._enforce_update_bound:
             from ppflx.core.update_bound import max_update_norm
 
@@ -301,10 +324,13 @@ class ZKPMode(PrivacyMode):
             raise RuntimeError("server schema not bound: make_strategy must call bind_server_model")
 
         admitted, rejected = [], {}
+        cap = round_cap(len(results), self._circuit_weight_limit)
         try:
             for client_proxy, fit_res in results:
-                with timer(benchmark, "proof_verification"):
-                    reason, proofs = self._check_client(fit_res, schema, parameters_to_ndarrays)
+                reason, proofs = weight_rejection(fit_res.num_examples, cap), []
+                if not reason:
+                    with timer(benchmark, "proof_verification"):
+                        reason, proofs = self._check_client(fit_res, schema, parameters_to_ndarrays)
                 if reason:
                     rejected[str(client_proxy.cid)] = reason
                     print(f"[ZKP] Round {server_round}: client {client_proxy.cid} REJECTED — {reason}")
@@ -325,7 +351,7 @@ class ZKPMode(PrivacyMode):
 
         with timer(benchmark, "server_aggregate"):
             aggregated = aggregate_custom(
-                [(parameters_to_ndarrays(fit_res.parameters), fit_res.num_examples) for _, fit_res, _ in admitted]
+                [(parameters_to_ndarrays(fit_res.parameters), aggregation_weight(fit_res.num_examples)) for _, fit_res, _ in admitted]
             )
             params = ndarrays_to_parameters(aggregated)
         self._global = cast_like(aggregated, self._global)
@@ -347,10 +373,9 @@ class ZKPMode(PrivacyMode):
         if reason:
             return reason, []
         params = parameters_to_ndarrays(fit_res.parameters)
-        if len(params) != len(schema) or any(
-            tuple(np.shape(p)) != shape for p, (_, shape) in zip(params, schema)
-        ):
-            return "update does not match the server's model schema", []
+        reason = upload_mismatch(params, self._global, schema)
+        if reason:
+            return reason, []
         # The proofs cover the update against the server's own global model.
         delta = quantized_update(params, self._global)
         ok, failed = zkp_gnark.verify_gnark_proofs(delta, [name for name, _ in schema], proofs)

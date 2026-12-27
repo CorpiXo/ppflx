@@ -29,15 +29,18 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional, Tuple
 
+from ppflx.core.client_weight import aggregation_weight, round_cap, weight_rejection
 from ppflx.core.sampling import new_round_seed, sample_indices, sample_size
 from ppflx.privacy.zkp import admission_quorum, anchor_data, round_report, timer
 
 
 def _service_errors() -> Tuple[type, ...]:
-    from ppflx.core.elgamal_gnark import ElGamalServiceError
+    from ppflx.core.elgamal_gnark import ElGamalRejected, ElGamalServiceError
     from ppflx.core.zkp_gnark import GnarkServiceError
 
-    return (GnarkServiceError, ElGamalServiceError)
+    # ElGamalRejected reaches here only from /elgamal/aggregate, whose inputs the
+    # server has already checked; verify_chunk turns a refused proof into False.
+    return (GnarkServiceError, ElGamalServiceError, ElGamalRejected)
 
 
 class CommitChallengeMixin:
@@ -133,14 +136,17 @@ class CommitChallengeMixin:
     def _commit_round(self, server_round, results, schema, server_context) -> Tuple:
         self._commitments: Dict[str, Tuple[Any, int]] = {}
         rejected = {}
+        cap = round_cap(len(results), getattr(self, "_circuit_weight_limit", None))
         for client_proxy, fit_res in results:
             cid = str(client_proxy.cid)
-            reason, payload = self._accept_commit(fit_res, schema, server_context)
+            reason, payload = weight_rejection(fit_res.num_examples, cap), None
+            if not reason:
+                reason, payload = self._accept_commit(fit_res, schema, server_context)
             if reason:
                 rejected[cid] = reason
                 print(f"[{self.name.upper()}] Round {server_round}: commitment from {cid} REJECTED — {reason}")
             else:
-                self._commitments[cid] = (payload, int(fit_res.num_examples))
+                self._commitments[cid] = (payload, aggregation_weight(fit_res.num_examples))
         self.last_round_report = round_report(server_round, "committed", list(self._commitments), rejected)
         return None, {"round_outcome": "committed", "committed": len(self._commitments), "rejected": len(rejected)}
 

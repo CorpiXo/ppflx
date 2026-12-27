@@ -115,6 +115,16 @@ Each client reports `zkp_update_norm` (before clipping) and `zkp_update_clipped`
 
 A model is proven in chunks, each with its own public bound. Clients declare each chunk's bound as that chunk's exact energy (at least 1); the circuit enforces each declared bound, and the server rejects a client whose declared bounds sum to more than the model-wide total. This bounds the whole update without rejecting honest updates whose energy is concentrated in a few chunks. In `he_elgamal_zkp` the declared bounds are visible to the server (see [13](#13-limitations)).
 
+### 4.5 Client weights
+
+FedAvg weights each admitted client by its reported `num_examples` (`ppflx/core/client_weight.py`). No proof covers it, so before verifying any proof the server rejects a client whose weight is not an integer in `[1, cap]`:
+
+- `FL_MAX_CLIENT_EXAMPLES` sets the cap (none by default);
+- the ElGamal modes also cap each client at ⌊(2¹⁴ − 1)/k⌋ for a round with k uploads, so no admitted set can reach the circuit's weight limit and abort the round;
+- `FL_CLIENT_WEIGHTS=equal` weights every admitted client 1, whatever it reports.
+
+Every mode also rejects an upload whose tensors differ from the server's model in dtype, or hold non-finite values. Quantization scales float tensors but takes integer tensors as they are, so a float layer uploaded as integers would be proved on a small Δq while FedAvg averages the raw integers.
+
 ---
 
 ## 5. Circuits
@@ -208,7 +218,7 @@ A client that has no commitment for a challenge (for example one that connected 
 1. Check the header and ciphertext sizes against its own schema, proof coverage, the pinned verifying key, and the declared bounds against W²·⌈B·s + √n/2⌉².
 2. Verify each chunk proof against the received ciphertexts, the global aggregate it holds at those slots, and W.
 
-Admitted ciphertexts are aggregated homomorphically with weights nₖ (the clients' reported batch counts); the result becomes the next global model. The total weight must stay below 2¹⁴; otherwise the round is aborted, because no client could prove against that aggregate. The same no-quorum and abort rules as `zkp` apply.
+Admitted ciphertexts are aggregated homomorphically with weights nₖ (the clients' reported batch counts); the result becomes the next global model. The total weight must stay below 2¹⁴, because no client could prove against a larger aggregate, so in a round with k uploads each client's nₖ is capped at ⌊(2¹⁴ − 1)/k⌋ and a client above it is rejected ([4.5](#45-client-weights)). The same no-quorum and abort rules as `zkp` apply.
 
 The server never holds the secret key, the global model or any update in plaintext.
 
@@ -438,6 +448,8 @@ Concurrent proving on shared cores is slower per proof than the single-proof fig
 | `FL_ZKP_MAX_NORM` | calibrated | Update-norm bound B, overriding the per-dataset calibration |
 | `FL_ZKP_SCALE` | `1000000` | Norm-circuit quantization scale |
 | `FL_ELGAMAL_SCALE` | `10000` | ElGamal quantization scale; \|w\| · scale < 2¹⁷ |
+| `FL_MAX_CLIENT_EXAMPLES` | unset | Largest `num_examples` a client may report ([4.5](#45-client-weights)) |
+| `FL_CLIENT_WEIGHTS` | `reported` | `equal` weights every admitted client alike |
 | `FL_ZKP_SAMPLE_PCT` | `0.1` | Sampled modes: fraction of coordinates proven, in (0, 1] |
 | `FL_ZKP_PARALLELISM` | `1` | Proofs generated concurrently per client |
 | `FL_ZKP_LAYERS` | `ALL` | Tensors to prove. Anything but `ALL` fails the server's coverage check |
@@ -483,6 +495,7 @@ Concurrent proving on shared cores is slower per proof than the single-proof fig
 | Many clients listed in `clipped` | Configuration takes fewer steps than calibrated, or DP noise | Recalibrate for the configuration, or set `FL_ZKP_MAX_NORM` |
 | `declared update bounds sum to ... above the server's bound` | The client did not clip (not the framework client), or client and server use different bounds | Clients must use the bound from the server's fit configuration |
 | `|w|·scale must be < 131072` | ElGamal: a weight too large for the scale | Lower `FL_ELGAMAL_SCALE` |
-| `total weight ... ≥ 16384` | ElGamal: clients' batch counts sum too high | Fewer clients or larger batches |
+| `num_examples ... above the server's cap` | A client's batch count is above `FL_MAX_CLIENT_EXAMPLES`, or in ElGamal above ⌊(2¹⁴ − 1)/k⌋ | Larger batches, fewer clients, or `FL_CLIENT_WEIGHTS=equal` |
+| `total weight ... ≥ 16384` | ElGamal with `FL_CLIENT_WEIGHTS=equal` and 2¹⁴ or more clients | Fewer clients per round |
 | `ZKP memory guard triggered` | Client RSS above the guard | `FL_ZKP_PARALLELISM=1`, or raise `FL_ZKP_MAX_RSS_MB` |
 | `round N fit: only k of m required clients available` | Clients did not connect within `FL_CLIENT_WAIT_TIMEOUT` | Check client logs, or raise the timeout |

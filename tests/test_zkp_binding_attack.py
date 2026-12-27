@@ -250,3 +250,74 @@ def test_he_tenseal_zkp_rejects_ciphertext_that_does_not_match_proof(config):
         f"{np.round(decrypted[0], 3).tolist()}"
     )
     np.testing.assert_allclose(decrypted[0], _honest_weights()[LAYERS[0]], atol=1e-3)
+
+
+# ─── Upload dtype and client weight ──────────────────────────────────────────
+
+
+def _integer_upload(server):
+    """A client that uploads the quantized global plus a small Δq as int64 arrays.
+
+    The proofs bind the small Δq exactly as the server recomputes it (quantization
+    takes integer tensors as they are), while FedAvg would average the raw integers:
+    each parameter about 10^4 times its float value.
+    """
+    from ppflx.core.zkp_gnark import quantize
+
+    rng = np.random.default_rng(1)
+    dq = [quantize(rng.standard_normal(g.shape) * 0.02) for g in server._global]
+    params = [quantize(g) + d for g, d in zip(server._global, dq)]
+    proofs, _ = generate_gnark_proofs(OrderedDict(zip(LAYERS, dq)))
+    return params, {"zkp_proofs_json": json.dumps(proofs)}
+
+
+def test_integer_upload_of_a_float_model_is_rejected(config):
+    server = _plaintext_server(config)
+    params, metrics = _integer_upload(server)
+    assert params[0].dtype == np.int64 and server._global[0].dtype == np.float32
+    honest = (SimpleNamespace(cid="honest"), _fit_res(*_upload(server, _honest_weights())))
+    attacker = (SimpleNamespace(cid="attacker"), _fit_res(params, metrics))
+
+    aggregated, _ = server.aggregate_fit_override(1, [honest, attacker], [], None, config)
+
+    assert server.last_round_report["admitted"] == ["honest"]
+    assert "int64" in server.last_round_report["rejected"]["attacker"]
+    np.testing.assert_allclose(parameters_to_ndarrays(aggregated)[0], _honest_weights()[LAYERS[0]], atol=1e-6)
+
+
+def test_non_finite_upload_is_rejected(config):
+    server = _plaintext_server(config)
+    params, metrics = _upload(server, _honest_weights())
+    params = [p.copy() for p in params]
+    params[1][0] = np.nan
+
+    server.aggregate_fit_override(1, [(SimpleNamespace(cid="c"), _fit_res(params, metrics))], [], None, config)
+
+    assert "non-finite" in server.last_round_report["rejected"]["c"]
+
+
+@pytest.mark.parametrize("num_examples", [0, -3])
+def test_client_with_a_non_positive_weight_is_rejected_not_aggregated(config, num_examples):
+    server = _plaintext_server(config)
+    honest = (SimpleNamespace(cid="honest"), _fit_res(*_upload(server, _honest_weights())))
+    bad = _fit_res(*_upload(server, _honest_weights()))
+    bad.num_examples = num_examples
+
+    aggregated, _ = server.aggregate_fit_override(1, [honest, (SimpleNamespace(cid="bad"), bad)], [], None, config)
+
+    assert server.last_round_report["admitted"] == ["honest"]
+    assert "num_examples" in server.last_round_report["rejected"]["bad"]
+    assert aggregated is not None
+
+
+def test_server_cap_rejects_a_client_claiming_most_of_the_round(config, monkeypatch):
+    monkeypatch.setenv("FL_MAX_CLIENT_EXAMPLES", "100")
+    server = _plaintext_server(config)
+    honest = (SimpleNamespace(cid="honest"), _fit_res(*_upload(server, _honest_weights())))
+    heavy = _fit_res(*_upload(server, _weights(0.3)))
+    heavy.num_examples = 1_000_000
+
+    server.aggregate_fit_override(1, [honest, (SimpleNamespace(cid="heavy"), heavy)], [], None, config)
+
+    assert server.last_round_report["admitted"] == ["honest"]
+    assert "cap of 100" in server.last_round_report["rejected"]["heavy"]

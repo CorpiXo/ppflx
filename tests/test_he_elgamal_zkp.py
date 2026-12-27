@@ -269,14 +269,63 @@ def test_unreachable_service_aborts_round_without_aggregating(keys, monkeypatch)
     assert server._last_anchor_data is None
 
 
-def test_aggregate_weight_beyond_the_circuit_aborts_the_round(keys):
+def test_client_weight_beyond_its_share_of_the_circuit_is_rejected_not_aborted(keys):
+    """One client claiming most of the circuit's weight limit used to abort the round
+    for everyone, recorded as a service failure; it is now rejected on its own."""
+    server, sctx = _server(keys)
+    honest = _upload(keys, server, 1, INIT, _plus(INIT, UP_A))
+    heavy = _upload(keys, server, 1, INIT, _plus(INIT, UP_B))
+    results = [(NS(cid="honest"), _fit(*honest, n=100)), (NS(cid="heavy"), _fit(*heavy, n=eg.WEIGHT_LIMIT - 1))]
+
+    aggregated, out = server.aggregate_fit_override(1, results, [], sctx, keys)
+
+    assert out == {"elgamal_admitted": 1, "elgamal_rejected": 1}
+    assert server.last_round_report["admitted"] == ["honest"]
+    assert f"cap of {(eg.WEIGHT_LIMIT - 1) // 2}" in server.last_round_report["rejected"]["heavy"]
+    np.testing.assert_allclose(_flat(_decrypt(keys, aggregated)), _flat(_plus(INIT, UP_A)), atol=2 / SCALE)
+
+
+@pytest.mark.parametrize("num_examples", [0, -1, 2.5])
+def test_client_with_a_malformed_weight_is_rejected_and_the_server_keeps_running(keys, num_examples):
+    """A zero weight used to reach /elgamal/aggregate, whose refusal escaped uncaught."""
+    server, sctx = _server(keys)
+    honest = _upload(keys, server, 1, INIT, _plus(INIT, UP_A))
+    bad = _upload(keys, server, 1, INIT, _plus(INIT, UP_B))
+    results = [(NS(cid="honest"), _fit(*honest)), (NS(cid="bad"), _fit(*bad, n=num_examples))]
+
+    aggregated, _ = server.aggregate_fit_override(1, results, [], sctx, keys)
+
+    assert server.last_round_report["admitted"] == ["honest"]
+    assert "num_examples" in server.last_round_report["rejected"]["bad"]
+    assert aggregated is not None
+
+
+def test_equal_weights_aggregate_the_mean_whatever_clients_report(keys, monkeypatch):
+    monkeypatch.setenv("FL_CLIENT_WEIGHTS", "equal")
+    server, sctx = _server(keys)
+    a = _upload(keys, server, 1, INIT, _plus(INIT, UP_A))
+    b = _upload(keys, server, 1, INIT, _plus(INIT, UP_B))
+    results = [(NS(cid="a"), _fit(*a, n=1)), (NS(cid="b"), _fit(*b, n=eg.WEIGHT_LIMIT - 1))]
+
+    aggregated, out = server.aggregate_fit_override(1, results, [], sctx, keys)
+
+    assert out == {"elgamal_admitted": 2, "elgamal_rejected": 0}
+    mean = (_flat(_plus(INIT, UP_A)) + _flat(_plus(INIT, UP_B))) / 2
+    np.testing.assert_allclose(_flat(_decrypt(keys, aggregated)), mean, atol=2 / SCALE)
+
+
+def test_service_refusing_the_aggregate_aborts_the_round_instead_of_raising(keys, monkeypatch):
     server, sctx = _server(keys)
     params, metrics = _upload(keys, server, 1, INIT, _plus(INIT, UP_A))
 
-    aggregated, out = server.aggregate_fit_override(1, [(NS(cid="c"), _fit(params, metrics, n=eg.WEIGHT_LIMIT))], [], sctx, keys)
+    def refuse(*_args, **_kwargs):
+        raise eg.ElGamalRejected("/elgamal/aggregate: refused")
+
+    monkeypatch.setattr(eg, "aggregate", refuse)
+    aggregated, out = server.aggregate_fit_override(1, [(NS(cid="c"), _fit(params, metrics))], [], sctx, keys)
 
     assert aggregated is None and out == {"elgamal_round_aborted": 1}
-    assert sctx["global"].plain is not None  # global model unchanged
+    assert server.last_round_report["outcome"] == "infrastructure_abort"
 
 
 def test_client_refuses_to_prove_without_a_global_model(keys):
